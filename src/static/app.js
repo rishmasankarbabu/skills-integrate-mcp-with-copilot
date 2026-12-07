@@ -3,6 +3,27 @@ document.addEventListener("DOMContentLoaded", () => {
   const activitySelect = document.getElementById("activity");
   const signupForm = document.getElementById("signup-form");
   const messageDiv = document.getElementById("message");
+  const signupContainer = document.getElementById("signup-container");
+  const adminMenuToggle = document.getElementById("admin-menu-toggle");
+  const adminMenu = document.getElementById("admin-menu");
+  const loginDialog = document.getElementById("login-dialog");
+  const loginForm = document.getElementById("login-form");
+  const loginMessage = document.getElementById("login-message");
+  const loginOpen = document.getElementById("login-open");
+  const logoutButton = document.getElementById("logout-button");
+  const authNotice = document.getElementById("auth-notice");
+  let isAdmin = false;
+
+  function updateAdminControls(authenticated, configured = true) {
+    isAdmin = authenticated;
+    signupContainer.classList.toggle("hidden", !authenticated);
+    loginOpen.classList.toggle("hidden", authenticated || !configured);
+    logoutButton.classList.toggle("hidden", !authenticated);
+    authNotice.classList.toggle("hidden", configured);
+    authNotice.textContent = configured
+      ? ""
+      : "Teacher sign-in is unavailable until the server is configured.";
+  }
 
   // Function to fetch activities from API
   async function fetchActivities() {
@@ -29,8 +50,14 @@ document.addEventListener("DOMContentLoaded", () => {
               <ul class="participants-list">
                 ${details.participants
                   .map(
-                    (email) =>
-                      `<li><span class="participant-email">${email}</span><button class="delete-btn" data-activity="${name}" data-email="${email}">❌</button></li>`
+                    (email) => `<li>
+                      <span class="participant-email">${escapeHtml(email)}</span>
+                      ${
+                        isAdmin
+                          ? `<button class="delete-btn" data-activity="${escapeHtml(name)}" data-email="${escapeHtml(email)}" aria-label="Unregister ${escapeHtml(email)}">Remove</button>`
+                          : ""
+                      }
+                    </li>`
                   )
                   .join("")}
               </ul>
@@ -38,9 +65,9 @@ document.addEventListener("DOMContentLoaded", () => {
             : `<p><em>No participants yet</em></p>`;
 
         activityCard.innerHTML = `
-          <h4>${name}</h4>
-          <p>${details.description}</p>
-          <p><strong>Schedule:</strong> ${details.schedule}</p>
+          <h4>${escapeHtml(name)}</h4>
+          <p>${escapeHtml(details.description)}</p>
+          <p><strong>Schedule:</strong> ${escapeHtml(details.schedule)}</p>
           <p><strong>Availability:</strong> ${spotsLeft} spots left</p>
           <div class="participants-container">
             ${participantsHTML}
@@ -67,9 +94,22 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (character) => {
+      const entities = {
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      };
+      return entities[character];
+    });
+  }
+
   // Handle unregister functionality
   async function handleUnregister(event) {
-    const button = event.target;
+    const button = event.currentTarget;
     const activity = button.getAttribute("data-activity");
     const email = button.getAttribute("data-email");
 
@@ -109,6 +149,73 @@ document.addEventListener("DOMContentLoaded", () => {
       console.error("Error unregistering:", error);
     }
   }
+
+  adminMenuToggle.addEventListener("click", () => {
+    const isExpanded = adminMenuToggle.getAttribute("aria-expanded") === "true";
+    adminMenuToggle.setAttribute("aria-expanded", String(!isExpanded));
+    adminMenu.classList.toggle("hidden", isExpanded);
+  });
+
+  loginOpen.addEventListener("click", () => {
+    adminMenu.classList.add("hidden");
+    adminMenuToggle.setAttribute("aria-expanded", "false");
+    loginMessage.classList.add("hidden");
+    loginDialog.showModal();
+  });
+
+  document.getElementById("login-cancel").addEventListener("click", () => {
+    loginDialog.close();
+  });
+
+  loginForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    loginMessage.classList.add("hidden");
+
+    try {
+      const response = await fetch("/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: document.getElementById("username").value,
+          password: document.getElementById("password").value,
+        }),
+      });
+      const result = await response.json();
+
+      if (!response.ok) {
+        loginMessage.textContent = result.detail || "Unable to sign in.";
+        loginMessage.className = "error";
+        loginMessage.setAttribute("role", "alert");
+        return;
+      }
+
+      loginForm.reset();
+      loginDialog.close();
+      updateAdminControls(true);
+      await fetchActivities();
+    } catch (error) {
+      loginMessage.textContent = "Failed to sign in. Please try again.";
+      loginMessage.className = "error";
+      console.error("Error signing in:", error);
+    }
+  });
+
+  logoutButton.addEventListener("click", async () => {
+    try {
+      const response = await fetch("/auth/logout", { method: "POST" });
+      if (!response.ok) {
+        throw new Error(`Sign-out failed with status ${response.status}`);
+      }
+
+      updateAdminControls(false);
+      await fetchActivities();
+    } catch (error) {
+      console.error("Error signing out:", error);
+      messageDiv.textContent = "Failed to sign out. Please try again.";
+      messageDiv.className = "error";
+      messageDiv.classList.remove("hidden");
+    }
+  });
 
   // Handle form submission
   signupForm.addEventListener("submit", async (event) => {
@@ -156,5 +263,20 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // Initialize app
-  fetchActivities();
+  fetch("/auth/status")
+    .then((response) => {
+      if (!response.ok) {
+        throw new Error(`Authentication status failed with ${response.status}`);
+      }
+      return response.json();
+    })
+    .then((status) => {
+      updateAdminControls(status.authenticated, status.configured);
+      return fetchActivities();
+    })
+    .catch((error) => {
+      console.error("Error checking teacher sign-in:", error);
+      updateAdminControls(false);
+      fetchActivities();
+    });
 });
